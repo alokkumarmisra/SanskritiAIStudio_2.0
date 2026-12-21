@@ -2,27 +2,27 @@ import { useMemo, useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { NavLink, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, Edit2, GitBranch, Play, Sparkles } from 'lucide-react';
+import { ArrowLeft, Check, Edit2, GitBranch, Link2, MapPin, Package, Play, Plus, Sparkles, Trash2, User, X, Zap } from 'lucide-react';
 const api=async(path:string,options?:RequestInit)=>{const r=await fetch('/api/v1'+path,{...options,headers:{'Content-Type':'application/json',...(options?.headers||{})}});const text=await r.text();if(!r.ok){let detail='';try{const d=JSON.parse(text).detail;detail=typeof d==='string'?d:Array.isArray(d)?d.map((x:any)=>x.msg||String(x)).join('; '):''}catch{}throw Error(detail||text.slice(0,200)||`Request failed (${r.status} ${r.statusText})`)}return text?JSON.parse(text):null};
+const statusClass=(s:string)=>'status-'+String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,'-');
 type Source={id:string;file_name:string;source_title:string;extraction_status:string};type Analysis={id:string;status:string;model_id:string;summary?:any;error_message?:string};
-function LinearGradient(colors: string[], direction='to bottom right'){
-  const colorStops=colors.map((c,i)=>`${c} ${i/(colors.length-1)*100}%`).join(',');
-  return `linear-gradient(${direction},${colorStops})`;
-}
-const CATEGORY_STYLE:any={
-  CHARACTER:{icon:'👤',color:LinearGradient(['#3b82f6','1d4ed8']),label:'Character'},
-  LOCATION:{icon:'📍',color:LinearGradient(['#10b981','059669']),label:'Location'},
-  OBJECT:{icon:'📦',color:LinearGradient(['#8b5cf6','7c3aed']),label:'Object'},
-  EVENT:{icon:'⚡',color:LinearGradient(['#f97316','ef4444']),label:'Event'},
-  RELATIONSHIP:{icon:'🔗',color:LinearGradient(['#ec4899','db2777']),label:'Relationship'}
+// One colour and one icon per record type. The colour is exposed as a CSS variable by the matching class.
+const TYPE_STYLE:any={
+  CHARACTER:{cls:'type-character',Icon:User,label:'Character'},
+  LOCATION:{cls:'type-location',Icon:MapPin,label:'Location'},
+  OBJECT:{cls:'type-object',Icon:Package,label:'Object'},
+  EVENT:{cls:'type-event',Icon:Zap,label:'Event'},
+  RELATIONSHIP:{cls:'type-relationship',Icon:Link2,label:'Relationship'}
 };
+const KIND_CATEGORY:any={characters:'CHARACTER',locations:'LOCATION',objects:'OBJECT',events:'EVENT',relationships:'RELATIONSHIP'};
+const CATEGORY_KIND:any={CHARACTER:'characters',LOCATION:'locations',OBJECT:'objects',EVENT:'events',RELATIONSHIP:'relationships'};
 function badgeColor(status:string){
   switch(status){
-    case 'APPROVED':return {bg:'rgba(34,197,94,0.2)',border:'rgba(34,197,94,0.5)',text:'#22c55e'};
-    case 'REJECTED':return {bg:'rgba(239,68,68,0.2)',border:'rgba(239,68,68,0.5)',text:'#ef4444'};
-    case 'NEEDS_REVIEW':return {bg:'rgba(245,158,11,0.2)',border:'rgba(245,158,11,0.5)',text:'#f59e0b'};
-    case 'PENDING_REVIEW':return {bg:'rgba(236,72,61,0.2)',border:'rgba(236,72,61,0.5)',text:'#ec483d'};
-    default:return {bg:'rgba(118,118,131,0.2)',border:'rgba(118,118,131,0.5)',text:'#737373'};
+    case 'APPROVED':return {bg:'rgba(52,199,89,0.14)',border:'rgba(52,199,89,0.4)',text:'var(--success)'};
+    case 'REJECTED':return {bg:'rgba(255,59,48,0.12)',border:'rgba(255,59,48,0.35)',text:'var(--danger)'};
+    case 'NEEDS_REVIEW':return {bg:'rgba(255,159,10,0.14)',border:'rgba(255,159,10,0.4)',text:'var(--warning)'};
+    case 'PENDING_REVIEW':return {bg:'rgba(255,159,10,0.14)',border:'rgba(255,159,10,0.4)',text:'var(--warning)'};
+    default:return {bg:'rgba(142,142,147,0.14)',border:'rgba(142,142,147,0.35)',text:'var(--text-secondary)'};
   }
 }
 function statusLabel(status:string){
@@ -35,7 +35,7 @@ function statusLabel(status:string){
     default:return status;
   }
 }
-function Dialog({open,onClose,title,body,actions}:{open:boolean;onClose:()=>void;title?:string;body?:React.ReactNode;actions?:React.ReactNode}){
+function Dialog({open,onClose,title,body,actions,tone='default'}:{open:boolean;onClose:()=>void;title?:string;body?:React.ReactNode;actions?:React.ReactNode;tone?:'default'|'danger'|'success'}){
   useEffect(()=>{
     if(!open)return;
     const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')onClose();};
@@ -47,235 +47,13 @@ function Dialog({open,onClose,title,body,actions}:{open:boolean;onClose:()=>void
   if(!open)return null;
   return createPortal(
     <div className="dialog-backdrop" onClick={onClose}>
-      <div className="dialog-panel" role="dialog" aria-modal="true" aria-label={title} onClick={e=>e.stopPropagation()}>
+      <div className={`dialog-panel tone-${tone}`} role="dialog" aria-modal="true" aria-label={title} onClick={e=>e.stopPropagation()}>
         {title&&<div className="dialog-head"><div className="dialog-title">{title}</div><button className="dialog-close" aria-label="Close" onClick={onClose}>✕</button></div>}
         {body&&<div className="dialog-body">{body}</div>}
         {actions&&<div className="dialog-actions">{actions}</div>}
       </div>
     </div>,
     document.body
-  );
-}
-interface ExtractDetailProps{
-  item:any;
-  category:'CHARACTER'|'LOCATION'|'OBJECT'|'EVENT'|'RELATIONSHIP';
-  project:string;
-  qc:any;
-}
-function ExtractDetail({item,category,project,qc}:ExtractDetailProps){
-  const [editMode,setEditMode]=useState(false);
-  const [draft,setDraft]=useState<any>({});
-  const [note,setNote]=useState('');
-  useEffect(()=>{setDraft({...item});},[item]);
-  const fieldGroups=()=>{
-    switch(category){
-      case 'CHARACTER':return [
-        {key:'name',label:'Name',type:'text'},
-        {key:'character_type',label:'Type',type:'text'},
-        {key:'narrative_role',label:'Narrative Role',type:'text'},
-        {key:'description',label:'Description',type:'textarea'},
-      ];
-      case 'LOCATION':return [
-        {key:'name',label:'Name',type:'text'},
-        {key:'category',label:'Category',type:'text'},
-        {key:'description',label:'Description',type:'textarea'},
-      ];
-      case 'OBJECT':return [
-        {key:'name',label:'Name',type:'text'},
-        {key:'category',label:'Category',type:'text'},
-        {key:'description',label:'Description',type:'textarea'},
-        {key:'importance',label:'Importance',type:'text'},
-      ];
-      case 'EVENT':return [
-        {key:'title',label:'Title',type:'text'},
-        {key:'importance',label:'Importance',type:'text'},
-        {key:'narrative_position',label:'Narrative Position',type:'text'},
-        {key:'description',label:'Description',type:'textarea'},
-        {key:'source_text',label:'Source Text',type:'textarea'},
-      ];
-      case 'RELATIONSHIP':return [
-        {key:'relationship_type',label:'Relationship Type',type:'text'},
-        {key:'description',label:'Description',type:'textarea'},
-        {key:'evidence',label:'Evidence',type:'textarea'},
-      ];
-    }
-    return [];
-  };
-  const endpoint=category==='CHARACTER'?`/characters/${item.id}`:category==='LOCATION'?`/locations/${item.id}`:category==='OBJECT'?`/objects/${item.id}`:category==='EVENT'?`/events/${item.id}`:`/relationships/${item.id}`;
-  const saveEdit=async()=>{
-    try{
-      const clean:any={};
-      for(const f of fieldGroups()){
-        if(draft[f.key]!==undefined) clean[f.key]=draft[f.key];
-      }
-      await api(endpoint,{method:'PUT',body:JSON.stringify(clean)});
-      setEditMode(false);
-      setNote('Saved. Original AI output preserved in record history.');
-      qc.invalidateQueries({queryKey:['entities',project,category.toLowerCase()]});
-      qc.invalidateQueries({queryKey:['extraction-review',project]});
-      qc.invalidateQueries({queryKey:['extraction-review-summary',project]});
-    }catch(e){setNote(String(e));}
-  };
-  const rejectRecord=async()=>{
-    if(!window.confirm('Reject this '+category.toLowerCase()+' record?'))return;
-    try{
-      const reason=window.prompt('Rejection reason (optional):','');
-      await api(`/extraction-records/${item.id}/reject`,{method:'POST',body:JSON.stringify({rejection_reason:reason})});
-      qc.invalidateQueries({queryKey:['entities',project,category.toLowerCase()]});
-      qc.invalidateQueries({queryKey:['extraction-review',project]});
-      qc.invalidateQueries({queryKey:['extraction-review-summary',project]});
-    }catch(e){window.alert(String(e));}
-  };
-  const approveRecord=async()=>{
-    try{
-      await api(`/extraction-records/${item.id}/approve`,{method:'POST'});
-      qc.invalidateQueries({queryKey:['entities',project,category.toLowerCase()]});
-      qc.invalidateQueries({queryKey:['extraction-review',project]});
-      qc.invalidateQueries({queryKey:['extraction-review-summary',project]});
-    }catch(e){window.alert(String(e));}
-  };
-  const detailRows=()=>{
-    switch(category){
-      case 'CHARACTER':return [
-        ['ID',item.id],
-        ['Name',item.name],
-        ['Type',item.character_type||'-'],
-        ['Role',item.narrative_role||'-'],
-        ['Confidence',item.confidence?.toFixed(2)||'-'],
-        ['Classification',item.classification||'EXPLICIT'],
-        ['Aliases',item.aliases?.length?item.aliases.join(', '):'None specified'],
-        ['Attributes',item.attributes_json?'See expanded data':'Not specified in source'],
-        ['Actions',item.actions_json?'See expanded data':'Not specified in source'],
-        ['Emotions',item.emotions_json?'See expanded data':'Not specified in source'],
-        ['Source Evidence',item.source_refs_json?JSON.parse(item.source_refs_json)[0]?.evidence||'-':'-'],
-        ['User Overrides',item.user_overrides?Object.keys(JSON.parse(item.user_overrides||'{}')).length>0?'Present':'None':'None'],
-        ['Version',item.version||1],
-        ['Created',item.created_at?.slice(0,16)||'-'],
-        ['Updated',item.updated_at?.slice(0,16)||'-'],
-      ];
-      case 'LOCATION':return [
-        ['ID',item.id],
-        ['Name',item.name],
-        ['Category',item.category||'-'],
-        ['Description',item.description||'Not specified in source'],
-        ['Confidence',item.confidence?.toFixed(2)||'-'],
-        ['Classification',item.classification||'EXPLICIT'],
-        ['Attributes',item.attributes_json?'See expanded data':'Not specified in source'],
-        ['Source Evidence',item.source_refs_json?JSON.parse(item.source_refs_json)[0]?.evidence||'-':'-'],
-        ['User Overrides',item.user_overrides?Object.keys(JSON.parse(item.user_overrides||'{}')).length>0?'Present':'None':'None'],
-        ['Version',item.version||1],
-        ['Created',item.created_at?.slice(0,16)||'-'],
-        ['Updated',item.updated_at?.slice(0,16)||'-'],
-      ];
-      case 'OBJECT':return [
-        ['ID',item.id],
-        ['Name',item.name],
-        ['Category',item.category||'other'],
-        ['Description',item.description||'Not specified in source'],
-        ['Importance',item.importance||'-'],
-        ['Confidence',item.confidence?.toFixed(2)||'-'],
-        ['Classification',item.classification||'EXPLICIT'],
-        ['Attributes',item.attributes_json?'See expanded data':'Not specified in source'],
-        ['Source Evidence',item.source_refs_json?JSON.parse(item.source_refs_json)[0]?.evidence||'-':'-'],
-        ['User Overrides',item.user_overrides?Object.keys(JSON.parse(item.user_overrides||'{}')).length>0?'Present':'None':'None'],
-        ['Version',item.version||1],
-        ['Created',item.created_at?.slice(0,16)||'-'],
-        ['Updated',item.updated_at?.slice(0,16)||'-'],
-      ];
-      case 'EVENT':return [
-        ['ID',item.id],
-        ['Title',item.title],
-        ['Event Type',item.event_type||'ACTION'],
-        ['Sequence',item.sequence_number||'-'],
-        ['Narrative Position',item.narrative_position||'-'],
-        ['Chronological Position',item.chronological_position||'undetermined'],
-        ['Importance',item.importance||'-'],
-        ['Description',item.description||'Not specified in source'],
-        ['Source Text',item.source_text||'Not specified in source'],
-        ['Confidence',item.confidence?.toFixed(2)||'-'],
-        ['Classification',item.classification||'EXPLICIT'],
-        ['Characters',item.characters_json?'See expanded data':'Not specified in source'],
-        ['Location',item.location_id||'Not specified in source'],
-        ['Objects',item.objects_json?'See expanded data':'Not specified in source'],
-        ['User Overrides',item.user_overrides?Object.keys(JSON.parse(item.user_overrides||'{}')).length>0?'Present':'None':'None'],
-        ['Version',item.version||1],
-        ['Created',item.created_at?.slice(0,16)||'-'],
-        ['Updated',item.updated_at?.slice(0,16)||'-'],
-      ];
-      case 'RELATIONSHIP':return [
-        ['ID',item.id],
-        ['Source Type',item.source_entity_type||'-'],
-        ['Source ID',item.source_entity_id||'-'],
-        ['Source Name',item.source_name||'-'],
-        ['Relationship Type',item.relationship_type||'-'],
-        ['Target Type',item.target_entity_type||'-'],
-        ['Target ID',item.target_entity_id||'-'],
-        ['Target Name',item.target_name||'-'],
-        ['Description',item.description||'Not specified in source'],
-        ['Evidence',item.evidence||'Not specified in source'],
-        ['Confidence',item.confidence?.toFixed(2)||'-'],
-        ['Classification',item.classification||'EXPLICIT'],
-        ['Source References',item.source_refs_json?'See expanded data':'Not specified in source'],
-        ['User Overrides',item.user_overrides?Object.keys(JSON.parse(item.user_overrides||'{}')).length>0?'Present':'None':'None'],
-        ['Created',item.created_at?.slice(0,16)||'-'],
-        ['Updated',item.updated_at?.slice(0,16)||'-'],
-      ];
-    }
-    return [];
-  };
-  const title=category==='EVENT'?item.title:item.name;
-  const st=statusLabel(item.approval_status||'NEEDS_REVIEW');
-  const bc=badgeColor(item.approval_status||'NEEDS_REVIEW');
-  return (
-    <section className="panel" style={{marginTop:16}}>
-      <div className="panel-head" style={{borderBottom:'1px solid #292a2e',paddingBottom:12,marginBottom:14}}>
-        <div style={{display:'flex',alignItems:'center',gap:10}}>
-          <div style={{width:32,height:32,borderRadius:6,display:'flex',alignItems:'center',justifyContent:'center',color:'white',fontWeight:'bold',fontSize:'16px',background:CATEGORY_STYLE[category].color}}>{CATEGORY_STYLE[category].icon}</div>
-          <div>
-            <div style={{fontWeight:600,fontSize:14}}>{title||'Unnamed'}</div>
-            <div style={{fontSize:11,color:'#64748b'}}>{category + ' - ' + st}</div>
-          </div>
-          <div style={{marginLeft:'auto',display:'flex',gap:8,alignItems:'center'}}>
-            {editMode ? (
-              <>
-                <button className="secondary" style={{padding:'6px 10px',fontSize:'11px'}} onClick={()=>{setDraft({...item});setEditMode(false);setNote('Cancelled.')}}>Cancel</button>
-                <button className="primary" style={{padding:'6px 12px',fontSize:'11px'}} onClick={saveEdit}>Save</button>
-              </>
-            ) : (
-              <>
-                {item.approval_status!=='APPROVED' && <button className="secondary" style={{padding:'6px 10px',fontSize:'11px'}} onClick={approveRecord}>Approve</button>}
-                {item.approval_status!=='APPROVED' && item.approval_status!=='REJECTED' && <button className="secondary" style={{padding:'6px 10px',fontSize:'11px',background:'#1a1b1e'}} onClick={rejectRecord}>Reject</button>}
-                <button className="secondary" style={{padding:'6px 10px',fontSize:'11px'}} onClick={()=>setEditMode(true)}><Edit2 size={13}/> Edit</button>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-      {editMode ? (
-        <div style={{padding:'0 16px 16px 16px'}}>
-          <div style={{fontSize:10,color:'#64748b',marginBottom:10}}>Edit fields below. Original AI output is preserved in record history.</div>
-          {fieldGroups().map(f=>{
-            const val=draft[f.key]??'';
-            return <div key={f.key} style={{marginBottom:12}}>
-              <label style={{display:'block',fontSize:10,color:'#a6a8ae',marginBottom:5}}>{f.label}</label>
-              {f.type==='textarea' ? (
-                <textarea value={val} onChange={e=>setDraft({...draft,[f.key]:e.target.value})} rows={3} style={{width:'100%',background:'#121315',border:'1px solid #35363a',borderRadius:4,color:'#ddd',padding:10,fontSize:11,fontFamily:'inherit'}} />
-              ) : (
-                <input value={val} onChange={e=>setDraft({...draft,[f.key]:e.target.value})} style={{width:'100%',background:'#121315',border:'1px solid #35363a',borderRadius:4,color:'#ddd',padding:10,fontSize:11,fontFamily:'inherit'}} />
-              )}
-            </div>
-          })}
-          {note&&<div style={{marginTop:12,padding:8,background:'#211f1a',border:'1px solid #3a372d',borderRadius:5,color:'#d4c28e',fontSize:10}}>{note}</div>}
-        </div>
-      ) : (
-        <div style={{padding:'0 16px 16px 16px',display:'grid',gridTemplateColumns:'1fr 1fr',gap:14}}>
-          {detailRows().map((row,i)=>{const [k,v]=row;return <div key={i} style={{marginBottom:10}}>
-            <div style={{fontSize:10,color:'#7f8188',letterSpacing:'.5px',textTransform:'uppercase',marginBottom:4}}>{k}</div>
-            <div style={{fontSize:11,color:'#ddd',wordBreak:'break-word'}}>{v}</div>
-          </div>})}
-        </div>
-      )}
-    </section>
   );
 }
 function thumbLabel(category:string){
@@ -293,8 +71,7 @@ function thumbFields(category:string){
     case 'CHARACTER':return [
       {key:'name',label:'Name',type:'text'},
       {key:'character_type',label:'Type',type:'text'},
-      {key:'narrative_role',label:'Role',type:'text'},
-      {key:'description',label:'Description',type:'textarea'}
+      {key:'narrative_role',label:'Role',type:'text'}
     ];
     case 'LOCATION':return [
       {key:'name',label:'Name',type:'text'},
@@ -321,7 +98,7 @@ function thumbFields(category:string){
   }
   return [];
 }
-function keyInfo(category:string,item:any){
+function keyInfo(category:string,item:any,names:Record<string,string>={}){
   switch(category){
     case 'CHARACTER':return [
       ['Type',item.character_type||'—'],
@@ -343,7 +120,8 @@ function keyInfo(category:string,item:any){
       ['Confidence',item.confidence?.toFixed(2)||'—']
     ];
     case 'RELATIONSHIP':return [
-      ['Type',item.relationship_type||'—'],
+      ['From',names[item.source_entity_id]||'Unknown'],
+      ['To',names[item.target_entity_id]||'Unknown'],
       ['Confidence',item.confidence?.toFixed(2)||'—']
     ];
   }
@@ -354,79 +132,94 @@ interface CardProps{
   category:'CHARACTER'|'LOCATION'|'OBJECT'|'EVENT'|'RELATIONSHIP';
   project:string;
   qc:any;
+  names?:Record<string,string>;
 }
-function Card({item,category,project,qc}:CardProps){
+function Card({item,category,project,qc,names}:CardProps){
   const [editing,setEditing]=useState(false);
   const [draft,setDraft]=useState<Record<string,string>>({});
   const [note,setNote]=useState('');
+  const [busy,setBusy]=useState(false);
   const [alertMsg,setAlertMsg]=useState<string|null>(null);
   const [rejectConfirm,setRejectConfirm]=useState(false);
-  const title=category==='EVENT'?item.title:item.name;
+  const [rejectReason,setRejectReason]=useState('');
+  const [deleteConfirm,setDeleteConfirm]=useState(false);
+  const style=TYPE_STYLE[category],Icon=style.Icon,label=thumbLabel(category);
+  const isRel=category==='RELATIONSHIP';
+  const kind=CATEGORY_KIND[category]||category.toLowerCase();
+  const from=names?.[item.source_entity_id]||'Unknown',to=names?.[item.target_entity_id]||'Unknown';
+  const title=isRel?`${from} → ${to}`:(item.title||item.name);
   const st=statusLabel(item.approval_status||'NEEDS_REVIEW');
   const bc=badgeColor(item.approval_status||'NEEDS_REVIEW');
   const fields=thumbFields(category);
-  const info=keyInfo(category,item);
-  const kindMap:any={CHARACTER:'characters',LOCATION:'locations',OBJECT:'objects',EVENT:'events',RELATIONSHIP:'relationships'};
-  const kind=kindMap[category]||category.toLowerCase();
-  const endpoint=category==='CHARACTER'?`/characters/${item.id}`:category==='LOCATION'?`/locations/${item.id}`:category==='OBJECT'?`/objects/${item.id}`:category==='EVENT'?`/events/${item.id}`:`/relationships/${item.id}`;
+  const info=keyInfo(category,item,names||{});
+  let evidence='';
+  try{const refs=JSON.parse(item.source_refs_json||'[]');evidence=refs?.[0]?.evidence||refs?.[0]?.quote||''}catch{}
+  const endpoint=`/${kind}/${item.id}`;
+  const refresh=()=>{qc.invalidateQueries({queryKey:['entities',project]});qc.invalidateQueries({queryKey:['extraction-review',project]});qc.invalidateQueries({queryKey:['extraction-review-summary',project]});};
   const startEdit=()=>{
     const d:Record<string,string>={};
-    for(const f of fields) d[f.key]=String(item[f.key]??'');
+    for(const f of fields)d[f.key]=String(item[f.key]??'');
     setDraft(d);
     setEditing(true);
     setNote('');
   };
   const saveEdit=async()=>{
+    setBusy(true);
     try{
       const clean:any={};
-      for(const f of fields){
-        if(draft[f.key]!==undefined) clean[f.key]=draft[f.key];
-      }
+      for(const f of fields){if(draft[f.key]!==undefined)clean[f.key]=draft[f.key];}
       await api(endpoint,{method:'PUT',body:JSON.stringify(clean)});
       setEditing(false);
       setNote('Saved.');
-      qc.invalidateQueries({queryKey:['entities',project,kind]});
-      qc.invalidateQueries({queryKey:['extraction-review',project]});
-      qc.invalidateQueries({queryKey:['extraction-review-summary',project]});
-    }catch(e){setNote(String(e));}
+      refresh();
+    }catch(e){setAlertMsg(String(e));}
+    finally{setBusy(false);}
   };
   const approveRecord=async()=>{
+    setBusy(true);
     try{
       await api(`/extraction-records/${item.id}/approve`,{method:'POST'});
       setNote('Approved.');
-      qc.invalidateQueries({queryKey:['entities',project,kind]});
-      qc.invalidateQueries({queryKey:['extraction-review',project]});
-      qc.invalidateQueries({queryKey:['extraction-review-summary',project]});
+      refresh();
     }catch(e){setAlertMsg(String(e));}
+    finally{setBusy(false);}
   };
   const doReject=async()=>{
     setRejectConfirm(false);
-    const reason=window.prompt('Rejection reason (optional):','');
+    setBusy(true);
     try{
-      await api(`/extraction-records/${item.id}/reject`,{method:'POST',body:JSON.stringify({rejection_reason:reason})});
+      await api(`/extraction-records/${item.id}/reject`,{method:'POST',body:JSON.stringify({rejection_reason:rejectReason.trim()||null})});
+      setRejectReason('');
       setNote('Rejected.');
-      qc.invalidateQueries({queryKey:['entities',project,kind]});
-      qc.invalidateQueries({queryKey:['extraction-review',project]});
-      qc.invalidateQueries({queryKey:['extraction-review-summary',project]});
+      refresh();
     }catch(e){setAlertMsg(String(e));}
+    finally{setBusy(false);}
   };
-  const rejectRecord=async()=>{
-    setRejectConfirm(true);
+  const doDelete=async()=>{
+    setDeleteConfirm(false);
+    setBusy(true);
+    try{
+      await api(`/extraction-records/${item.id}`,{method:'DELETE'});
+      setNote('Deleted.');
+      refresh();
+    }catch(e){setAlertMsg(String(e));}
+    finally{setBusy(false);}
   };
   const canApprove=item.approval_status!=='APPROVED';
   const canReject=item.approval_status!=='APPROVED'&&item.approval_status!=='REJECTED';
   return (
     <>
-    <article className="entity-thumb">
+    <article className={`entity-thumb ${style.cls}`}>
       <div className="thumb-head">
-        <div>
-          <div className="thumb-title">{title||'Unnamed'}</div>
-          <div className="thumb-meta">{thumbLabel(category)} · {st}</div>
+        <span className="type-icon" title={label}><Icon size={16}/></span>
+        <div className="thumb-headtext">
+          <div className="thumb-title">{title||`Unnamed ${label.toLowerCase()}`}</div>
+          <div className="thumb-meta">{isRel?(item.relationship_type||label):label} · {st}</div>
         </div>
-        <button className="thumb-edit" onClick={editing?()=>setEditing(false):startEdit}><Edit2 size={13}/>{editing?'Cancel':'Edit'}</button>
+        <button className="btn btn-edit btn-sm" onClick={editing?()=>setEditing(false):startEdit}><Edit2 size={13}/>{editing?'Cancel':'Edit'}</button>
       </div>
       <div className="thumb-body">
-        {note&&<div className="thumb-note">{note}</div>}
+        {(note||busy)&&<div className="thumb-note">{busy?'Working…':note}</div>}
         {editing ? (
           <>
             {fields.map(f=><div key={f.key}>
@@ -438,46 +231,118 @@ function Card({item,category,project,qc}:CardProps){
               )}
             </div>)}
             <div className="thumb-actions">
-              <button className="thumb-btn" onClick={()=>setEditing(false)}>Cancel</button>
-              <button className="thumb-btn primary" onClick={saveEdit}>Save</button>
+              <button className="btn btn-cancel btn-sm" onClick={()=>setEditing(false)}>Cancel</button>
+              <button className="btn btn-save btn-sm" disabled={busy} onClick={saveEdit}>Save</button>
             </div>
           </>
         ) : (
           <>
             {info.map(([k,v],i)=><div key={i} className="thumb-row"><div className="thumb-k">{k}</div><div className="thumb-v">{v}</div></div>)}
-            {item.description&&<div className="thumb-row"><div className="thumb-k">Description</div><div className="thumb-v thumb-desc">{item.description}</div></div>}
-            {item.source_refs_json&&<div className="thumb-row"><div className="thumb-k">Evidence</div><div className="thumb-v thumb-desc">{String(item.source_refs_json).slice(0,160)}</div></div>}
+            {!isRel&&item.description&&<div className="thumb-row"><div className="thumb-k">Description</div><div className="thumb-v thumb-desc">{item.description}</div></div>}
+            {isRel&&item.evidence&&<div className="thumb-row"><div className="thumb-k">Evidence</div><div className="thumb-v thumb-desc">{item.evidence}</div></div>}
+            {evidence&&<div className="thumb-row"><div className="thumb-k">Evidence</div><div className="thumb-v thumb-desc">{evidence}</div></div>}
           </>
         )}
       </div>
       <div className="thumb-foot">
-        <span className="thumb-badge" style={{background:bc.bg,border:'1px solid '+bc.border,color:bc.text}}>{st}</span>
-        <span className="thumb-conf">{item.confidence?.toFixed(2)||'—'}</span>
+        <div className="thumb-status">
+          <span className="thumb-badge" style={{background:bc.bg,border:'1px solid '+bc.border,color:bc.text}}>{st}</span>
+          <span className="thumb-conf">{item.confidence?.toFixed(2)||'—'}</span>
+        </div>
         <div className="thumb-actions">
-          {canApprove&&<button className="thumb-btn secondary" onClick={approveRecord}>Approve</button>}
-          {canReject&&<button className="thumb-btn secondary" onClick={rejectRecord}>Reject</button>}
-          <button className="thumb-btn secondary" onClick={startEdit}>Edit</button>
+          {canApprove&&<button className="btn btn-approve btn-sm" disabled={busy} onClick={approveRecord}><Check size={13}/>Approve</button>}
+          {canReject&&<button className="btn btn-reject btn-sm" disabled={busy} onClick={()=>setRejectConfirm(true)}><X size={13}/>Reject</button>}
+          <button className="btn btn-delete btn-sm" disabled={busy} onClick={()=>setDeleteConfirm(true)}><Trash2 size={13}/>Delete</button>
         </div>
       </div>
     </article>
-    <Dialog open={alertMsg!==null} onClose={()=>setAlertMsg(null)} title="Error" body={<span className="err">{alertMsg}</span>} actions={<button className="dialog-btn primary" onClick={()=>setAlertMsg(null)}>OK</button>} />
-    <Dialog open={rejectConfirm} onClose={()=>setRejectConfirm(false)} title={`Reject ${thumbLabel(category)}`} body={`Are you sure you want to reject this ${thumbLabel(category).toLowerCase()} record? Rejected records cannot be re-approved.`} actions={[<button key="c" className="dialog-btn" onClick={()=>setRejectConfirm(false)}>Cancel</button>,<button key="r" className="dialog-btn primary" onClick={doReject}>Reject</button>]} />
+    <Dialog open={alertMsg!==null} onClose={()=>setAlertMsg(null)} tone="danger" title="Something went wrong" body={<span className="err">{alertMsg}</span>} actions={[<button key="ok" className="dialog-btn" onClick={()=>setAlertMsg(null)}>OK</button>]} />
+    <Dialog open={rejectConfirm} onClose={()=>setRejectConfirm(false)} tone="danger" title={`Reject ${label.toLowerCase()}`} body={[<p key="p">Reject this {label.toLowerCase()}? A rejected record cannot be approved later.</p>,<label key="reason" className="dialog-field">Reason (optional)<textarea value={rejectReason} onChange={e=>setRejectReason(e.target.value)} rows={3}/></label>]} actions={[<button key="cancel" className="dialog-btn" onClick={()=>setRejectConfirm(false)}>Cancel</button>,<button key="reject" className="dialog-btn danger" onClick={doReject}>Reject</button>]} />
+    <Dialog open={deleteConfirm} onClose={()=>setDeleteConfirm(false)} tone="danger" title={`Delete ${label.toLowerCase()}`} body={isRel?'Delete this relationship? The two records it connects are kept.':`Delete this ${label.toLowerCase()} permanently? Any relationships linked to it are deleted as well. This cannot be undone.`} actions={[<button key="cancel" className="dialog-btn" onClick={()=>setDeleteConfirm(false)}>Cancel</button>,<button key="delete" className="dialog-btn danger" onClick={doDelete}>Delete</button>]} />
     </>
+  );
+}
+const ADD_FORM={name:'',character_type:'',narrative_role:'',category:'',importance:'',description:'',title:'',narrative_position:'',sequence_number:'',source:'',target:'',relationship_type:'',evidence:''};
+function AddRecordDialog({project,kind,options,optionsLoading,nextSequence,onClose,onDone}:{project:string;kind:string;options:{value:string;label:string}[];optionsLoading:boolean;nextSequence:number;onClose:()=>void;onDone:(message:string)=>void}){
+  const qc=useQueryClient();
+  const [form,setForm]=useState<Record<string,string>>({...ADD_FORM,sequence_number:String(nextSequence)});
+  const [err,setErr]=useState<string|null>(null);
+  const [busy,setBusy]=useState(false);
+  const style=TYPE_STYLE[KIND_CATEGORY[kind]],Icon=style.Icon,label=style.label;
+  const set=(key:string)=>(e:any)=>setForm({...form,[key]:e.target.value});
+  const trimmed=(key:string)=>String(form[key]||'').trim();
+  const fields:any[][]=kind==='characters'?[['name','Name','text'],['character_type','Type','text'],['narrative_role','Narrative role','text']]
+    :kind==='locations'?[['name','Name','text'],['category','Category','text'],['description','Description','textarea']]
+    :kind==='objects'?[['name','Name','text'],['category','Category','text'],['importance','Importance','text'],['description','Description','textarea']]
+    :kind==='events'?[['title','Title','text'],['sequence_number','Order in story','text'],['importance','Importance','text'],['narrative_position','Story position','text'],['description','Description','textarea']]
+    :[['relationship_type','Relationship','text'],['description','Description','textarea'],['evidence','Evidence','textarea']];
+  const pick=(key:string)=>{const v=form[key];return {type:v.slice(0,v.indexOf(':')),id:v.slice(v.indexOf(':')+1)};};
+  const submit=async()=>{
+    const required=kind==='events'?trimmed('title'):kind==='relationships'?trimmed('relationship_type'):trimmed('name');
+    if(!required){setErr(kind==='relationships'?'Please say what the relationship is.':'Please enter a name.');return;}
+    if(kind==='relationships'&&(!form.source||!form.target)){setErr('Please choose both ends of the relationship.');return;}
+    if(kind==='relationships'&&form.source===form.target){setErr('A relationship needs two different records.');return;}
+    setBusy(true);
+    setErr(null);
+    try{
+      const created:any=await api(`/projects/${project}/${kind}`,{method:'POST',body:JSON.stringify(
+        kind==='characters'?{name:required,category:trimmed('narrative_role')||'unknown',attributes:{},source_refs:[]}
+        :kind==='events'?{sequence_number:Number(form.sequence_number)||nextSequence,title:required,description:trimmed('description'),importance:trimmed('importance')||'unknown',narrative_position:trimmed('narrative_position')||'unknown'}
+        :kind==='relationships'?{source_entity_type:pick('source').type,source_entity_id:pick('source').id,target_entity_type:pick('target').type,target_entity_id:pick('target').id,relationship_type:required,description:trimmed('description'),evidence:trimmed('evidence')}
+        :{name:required,category:trimmed('category')||(kind==='objects'?'other':'unknown'),description:trimmed('description'),attributes:{},source_refs:[]})});
+      // The create endpoints accept a name only; the remaining fields are saved straight away with an edit.
+      if(kind==='characters'&&trimmed('character_type'))await api(`/characters/${created.id}`,{method:'PUT',body:JSON.stringify({character_type:trimmed('character_type'),approval_status:'USER_CREATED'})});
+      if(kind==='objects'&&trimmed('importance'))await api(`/objects/${created.id}`,{method:'PUT',body:JSON.stringify({importance:trimmed('importance'),approval_status:'USER_CREATED'})});
+      await qc.invalidateQueries({queryKey:['entities',project]});
+      await qc.invalidateQueries({queryKey:['extraction-review',project]});
+      await qc.invalidateQueries({queryKey:['extraction-review-summary',project]});
+      onDone(`${label} "${required}" added.`);
+    }catch(e){setErr(String(e));}
+    finally{setBusy(false);}
+  };
+  return (
+    <Dialog open onClose={onClose} title={`Add ${label}`} body={
+      <div className="dialog-form">
+        {kind==='relationships'&&['source','target'].map((key,i)=><label key={key} className="dialog-field">{i?'To':'From'}
+          <select value={form[key]} onChange={set(key)}>
+            <option value="">{optionsLoading?'Loading records…':'Choose a record'}</option>
+            {options.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </label>)}
+        {fields.map(([key,text,type])=><label key={key} className="dialog-field">{text}
+          {type==='textarea'?<textarea value={form[key]} onChange={set(key)} rows={3}/>:<input value={form[key]} onChange={set(key)}/>}
+        </label>)}
+        {err&&<div className="dialog-error">{err}</div>}
+        <div className="dialog-hint">New records are saved to this project only. Nothing is sent to the AI model.</div>
+      </div>
+    } actions={[<button key="cancel" className="dialog-btn" onClick={onClose}>Cancel</button>,<button key="save" className={`dialog-btn type-button ${style.cls}`} disabled={busy} onClick={submit}><Icon size={14}/>{busy?'Saving…':`Add ${label}`}</button>]} />
   );
 }
 function CategoryCards({project,kind,title,professional}:{project:string;kind:'characters'|'locations'|'objects'|'events'|'relationships';title:string;professional:boolean}){
   const qc=useQueryClient();
-  const categoryMap:any={
-    characters:'CHARACTER',locations:'LOCATION',objects:'OBJECT',events:'EVENT',relationships:'RELATIONSHIP'
-  };
-  const cat=categoryMap[kind];
+  const style=TYPE_STYLE[KIND_CATEGORY[kind]],Icon=style.Icon,singular=style.label;
   const q=useQuery({queryKey:['entities',project,kind],queryFn:()=>api(`/projects/${project}/${kind}`)});
+  // Relationship cards show the names of the two records they connect, so those lists are needed on that tab only.
+  const needNames=kind==='relationships';
+  const listQuery=(k:string)=>({queryKey:['entities',project,k],queryFn:()=>api(`/projects/${project}/${k}`),enabled:needNames});
+  const chars=useQuery(listQuery('characters')),locs=useQuery(listQuery('locations')),objs=useQuery(listQuery('objects')),evs=useQuery(listQuery('events'));
+  const names:Record<string,string>={};
+  const options:{value:string;label:string}[]=[];
+  for(const [type,plural,list] of [['CHARACTER','Character',chars],['LOCATION','Location',locs],['OBJECT','Object',objs],['EVENT','Event',evs]] as const){
+    for(const x of (Array.isArray(list.data)?list.data:[])){
+      const name=x.name||x.title||'Unnamed';
+      names[x.id]=name;
+      options.push({value:`${type}:${x.id}`,label:`${plural}: ${name}`});
+    }
+  }
   const [note,setNote]=useState('');
   const [aaConfirm,setAaConfirm]=useState(false);
   const [aaResults,setAaResults]=useState<any|null>(null);
   const [aaError,setAaError]=useState<string|null>(null);
+  const [addOpen,setAddOpen]=useState(false);
   const pendingCount=q.data?Array.isArray(q.data)?q.data.filter((x:any)=>['PENDING_REVIEW','NEEDS_REVIEW'].includes(x.approval_status)).length:(q.data.items||[]).filter((x:any)=>['PENDING_REVIEW','NEEDS_REVIEW'].includes(x.approval_status)).length:0;
   const items=q.data?Array.isArray(q.data)?q.data:(q.data.items||[]):[];
+  const nextSequence=items.reduce((m:number,x:any)=>Math.max(m,Number(x.sequence_number)||0),0)+1;
   const runApproveAll=async()=>{
     setAaConfirm(false);
     setAaError(null);
@@ -495,50 +360,56 @@ function CategoryCards({project,kind,title,professional}:{project:string;kind:'c
           results.failed.push({id:it.id,name:it.name||it.title||it.relationship_type||'Item',error:e.message||String(e)});
         }
       }
-      await qc.invalidateQueries({queryKey:['entities',project,kind]});
+      await qc.invalidateQueries({queryKey:['entities',project]});
       await qc.invalidateQueries({queryKey:['extraction-review',project]});
       await qc.invalidateQueries({queryKey:['extraction-review-summary',project]});
       setAaResults(results);
-      setNote('Category approval complete.');
+      setNote('Approve all finished.');
     }catch(e:any){setAaError(String(e));}
   };
   const openApproveAll=()=>{
     if(pendingCount===0){
-      setAaError('No pending records to approve in this category.');
+      setAaError('There are no pending records to approve in this tab.');
       return;
     }
     setAaConfirm(true);
   };
   if(q.isLoading)return <section className="panel"><div className="empty">{'Loading ' + title.toLowerCase() + '...'}</div></section>;
   if(q.isError)return <section className="panel"><div className="notice error-text">{'Could not load ' + title.toLowerCase() + '.'}</div></section>;
+  const failed=aaResults?aaResults.failed.length:0;
   return (
     <>
-    <section className="panel">
-      <div className="panel-head" style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:12}}>
-        <div>
-          <h2>{title}</h2>
-          <p className="muted">Source evidence and review state are stored with each record.</p>
+    <section className={`panel category-panel ${style.cls}`}>
+      <div className="panel-head category-head">
+        <div className="category-title">
+          <span className="type-icon type-icon-lg"><Icon size={20}/></span>
+          <div>
+            <h2>{title}</h2>
+            <p className="muted">Add records yourself, edit what the analysis found, and approve or delete each one.</p>
+          </div>
         </div>
-        <div style={{display:'flex',alignItems:'center',gap:8}}>
+        <div className="category-actions">
           <span className="badge">{items.length} records</span>
-          {pendingCount>0 && <span className="badge" style={{background:'#2b2a1c',borderColor:'#4a4230',color:'#c7b277'}}>{pendingCount} pending</span>}
-          <button className="primary" style={{padding:'6px 12px',fontSize:'0.75rem'}} onClick={openApproveAll}>Approve All</button>
+          {pendingCount>0 && <span className="badge badge-pending">{pendingCount} pending</span>}
+          <button className="btn btn-type" onClick={()=>setAddOpen(true)}><Plus size={14}/>Add {singular}</button>
+          <button className="btn btn-approve" onClick={openApproveAll}><Check size={14}/>Approve All</button>
         </div>
       </div>
-      {note&&<div style={{marginTop:-8,marginBottom:12,padding:8,background:'#211f1a',border:'1px solid #3a372d',borderRadius:5,color:'#d4c28e',fontSize:10}}>{note}</div>}
+      {note&&<div className="thumb-note category-note">{note}</div>}
       {items.length===0 ? (
-        <div className="empty">{'No ' + title.toLowerCase() + ' yet. Run analysis on an extracted text source.'}</div>
+        <div className="empty">{'No ' + title.toLowerCase() + ' yet. Run an analysis, or add one yourself with "Add ' + singular + '".'}</div>
       ) : (
         <div className="entity-thumb-grid">
           {items.map((item:any)=>(
-            <Card key={item.id} item={item} category={cat as any} project={project} qc={qc} />
+            <Card key={item.id} item={item} category={KIND_CATEGORY[kind]} project={project} qc={qc} names={names} />
           ))}
         </div>
       )}
     </section>
-    <Dialog open={aaError!==null} onClose={()=>setAaError(null)} title="Error" body={<span className="err">{aaError}</span>} actions={<button className="dialog-btn primary" onClick={()=>setAaError(null)}>OK</button>} />
-    <Dialog open={aaConfirm} onClose={()=>setAaConfirm(false)} title={`Approve All ${kind}`} body={`Approve all ${pendingCount} pending ${kind} records?`} actions={[<button key="c" className="dialog-btn" onClick={()=>setAaConfirm(false)}>Cancel</button>,<button key="r" className="dialog-btn primary" onClick={runApproveAll}>Approve All</button>]} />
-    {aaResults&&<Dialog open={true} onClose={()=>setAaResults(null)} title="Approve All Results" body={[<div key="a" className="dialog-row"><b>Approved</b><span className="ok">{aaResults.approved.length}</span></div>,<div key="b" className="dialog-row"><b>Already approved</b><span>{aaResults.already.length}</span></div>,<div key="c" className="dialog-row"><b>Blocked</b><span className="warn">{aaResults.blocked.length}</span></div>,<div key="d" className="dialog-row"><b>Failed</b><span className="err">{aaResults.failed.length}</span></div>,aaResults.failed.length>0&&<div key="e" className="dialog-hint">Failed: {aaResults.failed.map((f:any)=>f.name).join(', ')}</div>]} actions={<button className="dialog-btn primary" onClick={()=>setAaResults(null)}>Close</button>} />}
+    <Dialog open={aaError!==null} onClose={()=>setAaError(null)} tone="danger" title="Approve all" body={<span className="err">{aaError}</span>} actions={[<button key="ok" className="dialog-btn" onClick={()=>setAaError(null)}>OK</button>]} />
+    <Dialog open={aaConfirm} onClose={()=>setAaConfirm(false)} title="Approve all" body={`Approve all ${pendingCount} pending records in ${title.toLowerCase()}?`} actions={[<button key="cancel" className="dialog-btn" onClick={()=>setAaConfirm(false)}>Cancel</button>,<button key="approve" className="dialog-btn success" onClick={runApproveAll}><Check size={14}/>Approve All</button>]} />
+    {aaResults&&<Dialog open onClose={()=>setAaResults(null)} tone={failed?'danger':'success'} title={failed?'Approve all finished with problems':'All done'} body={[<div key="a" className="dialog-row"><b>Approved</b><span className="ok">{aaResults.approved.length}</span></div>,<div key="b" className="dialog-row"><b>Already handled</b><span>{aaResults.already.length}</span></div>,<div key="d" className="dialog-row"><b>Failed</b><span className="err">{failed}</span></div>,failed>0&&<div key="e" className="dialog-hint">Not approved: {aaResults.failed.map((f:any)=>`${f.name} (${f.error})`).join('; ')}</div>]} actions={[<button key="close" className={`dialog-btn ${failed?'':'success'}`} onClick={()=>setAaResults(null)}>Close</button>]} />}
+    {addOpen&&<AddRecordDialog project={project} kind={kind} options={options} optionsLoading={needNames&&(chars.isLoading||locs.isLoading||objs.isLoading||evs.isLoading)} nextSequence={nextSequence} onClose={()=>setAddOpen(false)} onDone={m=>{setAddOpen(false);setNote(m)}}/>}
     </>
   );
 }
@@ -596,7 +467,7 @@ export function CreativeIntelligence(){
         <NavLink className="secondary" to={`/projects/${id}`}><ArrowLeft size={15}/> Project</NavLink>
       </div>
       <div className="intelligence-tabs">
-        {[['understanding','Understanding'],['characters','Characters'],['locations','Locations'],['objects','Objects'],['events','Events'],['relationships','Relationships'],['review','Review'],['blueprint','Blueprint']].map(([k,n])=><button className={tab===k?'selected':''} key={k} onClick={()=>setTab(k)}>{n}</button>)}
+        {[['understanding','Understanding'],['characters','Characters'],['locations','Locations'],['objects','Objects'],['events','Events'],['relationships','Relationships'],['review','Review'],['blueprint','Blueprint']].map(([k,n])=>{const entityType=TYPE_STYLE[KIND_CATEGORY[k]];return <button className={`tab-type ${entityType?entityType.cls:'type-default'}${tab===k?' selected':''}`} key={k} onClick={()=>setTab(k)}>{entityType&&<entityType.Icon size={14}/>}{n}</button>})}
       </div>
       {message&&<div className="notice">{message}</div>}
       {tab==='understanding'&&(
@@ -629,7 +500,7 @@ export function CreativeIntelligence(){
               <h2>Analysis history</h2>
               {analyses.data?.length?analyses.data.map(a=><div className="job-row" key={a.id}>
                 <div><b>{a.status + ' - ' + a.model_id}</b><span>{a.id}</span>{a.error_message&&<span>{a.error_message}</span>}</div>
-                <span className="badge">{a.status}</span>
+                <span className={'badge '+statusClass(a.status)}>{a.status}</span>
               </div>):<div className="empty">No analysis has been run.</div>}
             </section>
           </div>
@@ -690,5 +561,5 @@ function Blueprint({ project, professional }: { project: string; professional: b
     if (blueprint) await api(`/blueprints/${blueprint.id}/approve`, { method: 'POST' });
     await q.refetch();
   }
-  return <section className="panel"><div className="panel-head"><div><h2>Creative Blueprint</h2><p className="muted">Versioned project plan assembled from approved analysis runs.</p></div>{blueprint && blueprint.approval_status !== 'APPROVED' && <button className="primary" onClick={() => void approve()}><Check size={14} /> Approve blueprint</button>}</div>{latest ? <><div className="blueprint-meta"><span className="badge">Version {latest.version}</span><span className="badge">{blueprint?.approval_status || 'Pending review'}</span><span className="badge">{blueprint?.validation_status || 'Not validated'}</span></div>{professional ? <pre className="blueprint-json">{JSON.stringify(latest.payload, null, 2)}</pre> : <div className="blueprint-summary"><h3>{latest.payload?.project?.name || 'Project blueprint'}</h3><p>{latest.payload?.summary || 'No summary available.'}</p><div className="stats"><div className="stat"><b>{latest.payload?.characters?.length || 0}</b><span>Characters</span></div><div className="stat"><b>{latest.payload?.locations?.length || 0}</b><span>Locations</span></div><div className="stat"><b>{latest.payload?.objects?.length || 0}</b><span>Objects</span></div><div className="stat"><b>{latest.payload?.narrative_events?.length || 0}</b><span>Events</span></div></div></div>}</> : <div className="empty">Approve a completed analysis, then generate the first blueprint version.</div>}</section>;
+  return <section className="panel"><div className="panel-head"><div><h2>Creative Blueprint</h2><p className="muted">Versioned project plan assembled from approved analysis runs.</p></div>{blueprint && blueprint.approval_status !== 'APPROVED' && <button className="primary" onClick={() => void approve()}><Check size={14} /> Approve blueprint</button>}</div>{latest ? <><div className="blueprint-meta"><span className="badge">Version {latest.version}</span><span className={'badge '+statusClass(blueprint?.approval_status || 'Pending review')}>{blueprint?.approval_status || 'Pending review'}</span><span className={'badge '+statusClass(blueprint?.validation_status || 'Not validated')}>{blueprint?.validation_status || 'Not validated'}</span></div>{professional ? <pre className="blueprint-json">{JSON.stringify(latest.payload, null, 2)}</pre> : <div className="blueprint-summary"><h3>{latest.payload?.project?.name || 'Project blueprint'}</h3><p>{latest.payload?.summary || 'No summary available.'}</p><div className="stats"><div className="stat"><b>{latest.payload?.characters?.length || 0}</b><span>Characters</span></div><div className="stat"><b>{latest.payload?.locations?.length || 0}</b><span>Locations</span></div><div className="stat"><b>{latest.payload?.objects?.length || 0}</b><span>Objects</span></div><div className="stat"><b>{latest.payload?.narrative_events?.length || 0}</b><span>Events</span></div></div></div>}</> : <div className="empty">Approve a completed analysis, then generate the first blueprint version.</div>}</section>;
 }
