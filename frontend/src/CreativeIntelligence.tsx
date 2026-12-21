@@ -483,14 +483,12 @@ export function CreativeIntelligence(){
                   <em>{s.extraction_status}</em>
                 </label>)}
               </div>
-              {professional&&(
-                <label>Available local model
-                  <select value={model} onChange={e=>setModel(e.target.value)}>
-                    <option value="">Recommended local model</option>
-                    {models.data?.models?.map((x:string)=><option key={x}>{x}</option>)}
-                  </select>
-                </label>
-              )}
+              <label>Available local model
+                <select value={model} onChange={e=>setModel(e.target.value)}>
+                  <option value="">Recommended local model</option>
+                  {models.data?.models?.map((x:string)=><option key={x}>{x}</option>)}
+                </select>
+              </label>
               <button className="primary" disabled={busy||models.isError} onClick={()=>void run()}>
                 <Play size={15}/>{busy?'Working...':'Analyze selected sources'}
               </button>
