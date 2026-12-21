@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 import json, os, shutil, subprocess, uuid
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
@@ -63,6 +63,11 @@ def initialize_runtime():
         with Session.begin() as s:
             for row in s.scalars(select(AnalysisSession).where(AnalysisSession.status=='RUNNING')):
                 row.status='INTERRUPTED';row.error_message='Application restarted before analysis completed.';row.completed_at=now()
+    except Exception:
+        pass
+    try:
+        from app.asset_intelligence import _recover_and_start_worker
+        _recover_and_start_worker()
     except Exception:
         pass
 
@@ -201,6 +206,13 @@ if hasattr(source_intake,'router'):
 from app import observability
 if hasattr(observability,'router'):
     include_router_once('observability',observability.router)
+
+from app import asset_intelligence
+if hasattr(asset_intelligence,'router'):
+    include_router_once('asset_intelligence',asset_intelligence.router)
+
+
+
 
 
 
