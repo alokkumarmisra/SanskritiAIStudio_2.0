@@ -1146,6 +1146,11 @@ class RejectRecordRequest(BaseModel):
   rejection_reason: str | None = None
 
 
+def _record_kind(record) -> str:
+  """Canonical kind for an entity row, matching the values used by every other writer of AnalysisFeedback."""
+  return {'Character': 'CHARACTER', 'Location': 'LOCATION', 'ObjectEntity': 'OBJECT', 'NarrativeEvent': 'EVENT', 'AssetRelationship': 'RELATIONSHIP'}.get(type(record).__name__, type(record).__name__)
+
+
 @router.post('/api/v1/extraction-records/{record_id}/approve')
 def approve_extraction_record(record_id: str):
   """Approve a single extraction record."""
@@ -1189,18 +1194,17 @@ def approve_extraction_record(record_id: str):
       if not src_entity or not tgt_entity:
         raise HTTPException(422, 'Cannot approve: referenced entity not found or invalid')
 
+    now = datetime.now(timezone.utc)
     record.approval_status = 'APPROVED'
-    record.approved_at = datetime.now(timezone.utc)
-    if record.reviewer_id:
-      record.reviewer_id = record.reviewer_id
-    record.version += 1
-    record.updated_at = datetime.now(timezone.utc)
+    # AssetRelationship has no version column; the other entity tables do.
+    if hasattr(record, 'version'):record.version += 1
+    record.updated_at = now
     s.add(AnalysisFeedback(
       project_id=record.project_id,
-      entity_type=record.__class__.__name__,
+      entity_type=_record_kind(record),
       entity_id=record.id,
       action='APPROVED',
-      comment=f'Approved by reviewer {record.reviewer_id or "system"} at {record.approved_at.isoformat()}'
+      comment=f'Approved by reviewer system at {now.isoformat()}'
     ))
     return {'id': record.id, 'status': 'approved'}
 
@@ -1227,7 +1231,7 @@ def reject_extraction_record(record_id: str, request: RejectRecordRequest):
       raise HTTPException(404, 'Extraction record not found')
     record.approval_status = 'REJECTED'
     record.rejected_at = datetime.now(timezone.utc)
-    record.version += 1
+    if hasattr(record, 'version'):record.version += 1
     record.updated_at = datetime.now(timezone.utc)
     s.add(AnalysisFeedback(
       project_id=record.project_id,
@@ -1436,8 +1440,7 @@ def approve_selected_records(project_id: str):
           continue
 
         rec.approval_status = 'APPROVED'
-        rec.approved_at = datetime.now(timezone.utc)
-        rec.version += 1
+        if hasattr(rec,'version'):rec.version += 1
         rec.updated_at = datetime.now(timezone.utc)
         s.add(AnalysisFeedback(
           project_id=project_id,
@@ -1699,8 +1702,7 @@ def approve_all_confirm(project_id: str):
           continue
 
         rec.approval_status = 'APPROVED'
-        rec.approved_at = datetime.now(timezone.utc)
-        rec.version += 1
+        if hasattr(rec,'version'):rec.version += 1
         rec.updated_at = datetime.now(timezone.utc)
         s.add(AnalysisFeedback(
           project_id=project_id,
