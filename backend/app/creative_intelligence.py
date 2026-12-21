@@ -5,7 +5,7 @@ from typing import Any, Literal
 import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, select, Index, func
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, select, Index, func, delete, and_, or_
 from sqlalchemy.orm import Mapped, mapped_column
 from app.main import Base, Project, Provider, Session, Setting, engine
 from app.source_intake import SourceFile, SourceExtraction
@@ -63,7 +63,7 @@ class RelationshipOut(BaseModel): source_entity_type:Literal['CHARACTER','LOCATI
 class RelationshipBatch(BaseModel): relationships:list[RelationshipOut]
 class AnalysisOut(BaseModel): language:str='unknown'; content_classification:str='unknown'; main_subject:str=''; summary:str=''; genre:list[Finding]=[]; themes:list[Finding]=[]; target_audience:list[Finding]=[]; central_message:list[Finding]=[]; narrative_structure:list[Finding]=[]; emotional_progression:list[Finding]=[]; visual_opportunities:list[Finding]=[]; creative_direction:dict[str,Any]={}; characters:list[CharacterOut]=[]; locations:list[LocationOut]=[]; objects:list[ObjectOut]=[]; relationships:list[dict[str,Any]]=[]; events:list[EventOut]=[]; unresolved_decisions:list[str]=[]
 class AnalysisRequest(BaseModel): source_ids:list[str]=Field(min_length=1); model_id:str|None=None
-class UpdateEntity(BaseModel): name:str|None=None; category:str|None=None; description:str|None=None; attributes:dict[str,Any]|None=None; confidence:float|None=Field(default=None,ge=0,le=1); approval_status:str|None=None
+class UpdateEntity(BaseModel): name:str|None=None; category:str|None=None; description:str|None=None; attributes:dict[str,Any]|None=None; confidence:float|None=Field(default=None,ge=0,le=1); approval_status:str|None=None; importance:str|None=None; character_type:str|None=None; narrative_role:str|None=None
 
 def model_endpoint():
  with Session() as s:p=s.scalar(select(Provider).where(Provider.provider_key=='lm_studio'))
@@ -593,7 +593,7 @@ def entity_dict(row,kind):
  with Session() as session:d['aliases']=[x.alias for x in session.scalars(select(EntityAlias).where(EntityAlias.entity_type==kind,EntityAlias.entity_id==row.id))]
  if kind=='EVENT':
   with Session() as session:d['entity_links']=[{'entity_type':x.entity_type,'entity_id':x.entity_id,'role':x.role} for x in session.scalars(select(EventEntity).where(EventEntity.event_id==row.id))]
- for attr,col in [('category','category'),('description','description'),('attributes','attributes_json'),('importance','importance'),('narrative_role','narrative_role'),('character_type','character_type'),('relationships','relationships_json'),('actions','actions_json'),('emotions','emotions_json'),('associated_entities','associated_entities_json'),('sequence_number','sequence_number'),('source_text','source_text'),('characters','characters_json'),('location_id','location_id'),('objects','objects_json'),('narrative_position','narrative_position'),('chronological_position','chronological_position'),('dependencies','dependencies_json')]:
+ for attr,col in [('title','title'),('category','category'),('description','description'),('attributes','attributes_json'),('importance','importance'),('narrative_role','narrative_role'),('character_type','character_type'),('relationships','relationships_json'),('actions','actions_json'),('emotions','emotions_json'),('associated_entities','associated_entities_json'),('sequence_number','sequence_number'),('source_text','source_text'),('characters','characters_json'),('location_id','location_id'),('objects','objects_json'),('narrative_position','narrative_position'),('chronological_position','chronological_position'),('dependencies','dependencies_json')]:
   if hasattr(row,col):d[attr]=json_field(row,col) if col.endswith('_json') else getattr(row,col)
  return d
 def create_asset(pid:str,etype:str,eid:str,name:str,category:str,description:str,attrs:dict,refs:list,confidence:float,payload:str):
@@ -1241,6 +1241,35 @@ def reject_extraction_record(record_id: str, request: RejectRecordRequest):
       comment=f'Rejected by reviewer {request.rejection_reason or "system"}: {request.rejection_reason or ""}'
     ))
     return {'id': record.id, 'status': 'rejected'}
+
+
+@router.delete('/api/v1/extraction-records/{record_id}')
+def delete_extraction_record(record_id: str):
+  """Delete an extraction record. Links that point at a deleted entity go with it; review history is kept."""
+  with Session.begin() as s:
+    record = s.get(Character, record_id) or s.get(Location, record_id) or s.get(ObjectEntity, record_id) or s.get(NarrativeEvent, record_id) or s.get(AssetRelationship, record_id)
+    if not record:
+      raise HTTPException(404, 'Extraction record not found')
+    kind = _record_kind(record)
+    removed = {'relationships': 0, 'event_links': 0, 'assets': 0}
+    if kind != 'RELATIONSHIP':
+      removed['relationships'] = s.execute(delete(AssetRelationship).where(or_(
+        and_(AssetRelationship.source_entity_type == kind, AssetRelationship.source_entity_id == record.id),
+        and_(AssetRelationship.target_entity_type == kind, AssetRelationship.target_entity_id == record.id)))).rowcount
+      removed['event_links'] = s.execute(delete(EventEntity).where(or_(EventEntity.entity_id == record.id, EventEntity.event_id == record.id))).rowcount
+      s.execute(delete(EntityAlias).where(EntityAlias.entity_type == kind, EntityAlias.entity_id == record.id))
+      if kind == 'CHARACTER':
+        s.execute(delete(CharacterAlias).where(CharacterAlias.character_id == record.id))
+      s.execute(delete(SourceReference).where(SourceReference.entity_type == kind, SourceReference.entity_id == record.id))
+      for asset in s.scalars(select(Asset).where(Asset.entity_type == kind, Asset.entity_id == record.id)).all():
+        s.execute(delete(AssetVersion).where(AssetVersion.asset_id == asset.id));s.delete(asset);removed['assets'] += 1
+      if kind == 'LOCATION':
+        for event in s.scalars(select(NarrativeEvent).where(NarrativeEvent.location_id == record.id)).all():
+          event.location_id = None
+    before = {c.name: getattr(record, c.name) for c in record.__table__.columns if not c.name.endswith('_json')}
+    s.add(AnalysisFeedback(project_id=record.project_id, entity_type=kind, entity_id=record.id, action='DELETED', before_json=json.dumps(before, default=str)))
+    s.delete(record)
+    return {'id': record_id, 'type': kind, 'status': 'deleted', 'removed': removed}
 
 
 @router.patch('/api/v1/extraction-records/{record_id}')
