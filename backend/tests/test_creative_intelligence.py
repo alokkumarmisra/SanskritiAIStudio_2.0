@@ -31,3 +31,20 @@ def test_mock_analysis_blueprint_and_correction(monkeypatch):
   edited=c.put(f"/api/v1/characters/{char['id']}",json={'name':'The engineer','approval_status':'APPROVED'})
   assert edited.status_code==200 and edited.json()['name']=='The engineer'
 
+def test_approve_and_reject_extraction_records_for_every_entity_type():
+ with TestClient(app) as c:
+  pid=c.post('/api/v1/projects',json={'project_name':'Approve records','production_type':'STORY_FILM'}).json()['id']
+  create=lambda kind,payload:c.post(f'/api/v1/projects/{pid}/{kind}',json=payload).json()['id']
+  char=create('characters',{'name':'Asha','category':'protagonist','attributes':{},'source_refs':[]})
+  loc=create('locations',{'name':'Market','category':'place','description':'A market','attributes':{},'source_refs':[]})
+  obj=create('objects',{'name':'Lantern','category':'prop','description':'A lantern','attributes':{},'source_refs':[]})
+  with ci.Session.begin() as s:
+   event=ci.NarrativeEvent(project_id=pid,sequence_number=1,title='The discovery',description='Something happens');rel=ci.AssetRelationship(project_id=pid,source_entity_type='CHARACTER',source_entity_id=char,target_entity_type='LOCATION',target_entity_id=loc,relationship_type='visits');s.add_all([event,rel]);s.flush();event_id,rel_id=event.id,rel.id
+  for record_id in (char,loc,obj,event_id,rel_id):
+   approved=c.post(f'/api/v1/extraction-records/{record_id}/approve');assert approved.status_code==200,approved.text;assert approved.json()['status']=='approved'
+   assert c.post(f'/api/v1/extraction-records/{record_id}/approve').json()['status']=='already_approved'
+  assert [x['approval_status'] for x in c.get(f'/api/v1/projects/{pid}/characters').json()]==['APPROVED']
+  assert c.get(f'/api/v1/projects/{pid}/relationships').json()[0]['approval_status']=='APPROVED'
+  assert c.post(f'/api/v1/extraction-records/{obj}/reject',json={'rejection_reason':'not needed'}).status_code==200
+  assert c.post(f'/api/v1/extraction-records/{rel_id}/reject',json={'rejection_reason':'not needed'}).status_code==200
+
